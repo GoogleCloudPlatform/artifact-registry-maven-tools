@@ -24,24 +24,23 @@ public class ProviderFactoryCommandExecutor implements CommandExecutor {
         argList.add(command);
         argList.addAll(Arrays.asList(args));
 
-        ExecOutput execOutput;
         try {
-            execOutput = providerFactory.exec(execSpec -> {
+            ExecOutput execOutput = providerFactory.exec(execSpec -> {
                 execSpec.commandLine(argList);
             });
+
+            int exitCode = execOutput.getResult().get().getExitValue();
+            String stdOut = execOutput.getStandardOutput().getAsText().get();
+            String stdErr = execOutput.getStandardError().getAsText().get();
+
+            return new CommandExecutorResult(
+                    exitCode,
+                    stdOut,
+                    stdErr
+            );
         } catch (ExecException e) {
             // Downstream cannot handle Gradle specific exceptions
             throw new IOException(e);
         }
-
-        int exitCode = execOutput.getResult().get().getExitValue();
-        String stdOut = execOutput.getStandardOutput().getAsText().get();
-        String stdErr = execOutput.getStandardError().getAsText().get();
-
-        return new CommandExecutorResult(
-                exitCode,
-                stdOut,
-                stdErr
-        );
     }
 }
