@@ -52,16 +52,26 @@ public final class DefaultCredentialProvider implements CredentialProvider {
         LOGGER.info("Initializing Credentials...");
         cachedCredentials = makeGoogleCredentials(commandExecutor);
       }
-      refreshIfNeeded();
+      refreshIfNeeded(commandExecutor);
       return cachedCredentials;
     }
   }
 
-  public void refreshIfNeeded() throws IOException {
+  public void refreshIfNeeded(CommandExecutor commandExecutor) throws IOException {
     long now = Instant.now().toEpochMilli();
     if (cachedCredentials != null && now > LAST_REFRESH_TIME_MS + REFESH_INTERVAL_MS) {
       LOGGER.info("Refreshing Credentials...");
-      cachedCredentials.refreshIfExpired();
+      try {
+        cachedCredentials.refreshIfExpired();
+      } catch (IOException e) {
+        // The cached credentials can no longer be refreshed (e.g. the user re-ran
+        // `gcloud auth login` and the in-memory object holds a stale refresh token).
+        // Re-fetch from the credential source so this build succeeds (issue #91).
+        LOGGER.info("Credential refresh failed; re-fetching from credential source.");
+        GoogleCredentials fresh = makeGoogleCredentials(commandExecutor);
+        fresh.refreshIfExpired();
+        cachedCredentials = fresh;
+      }
       LAST_REFRESH_TIME_MS = now;
     }
   }
