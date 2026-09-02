@@ -59,6 +59,44 @@ To use a parent pom definition hosted at an Artifact Registry repository, some e
 These can be found
 at [Authenticating with a credential helper, step 6](https://cloud.google.com/artifact-registry/docs/java/authentication#auth-helper)
 
+### Using a Corporate/HTTP(S) Proxy
+
+The wagon honors the `<proxies>` configured in your Maven `settings.xml`. However, Maven selects
+which proxy applies to a repository by matching the `<protocol>` of the `<proxy>` entry against the
+literal URL scheme of the repository. Since Artifact Registry repositories use the custom
+`artifactregistry://` scheme (even though the wagon always talks HTTPS under the hood), a proxy
+declared only with `<protocol>https</protocol>` will **not** be applied to `artifactregistry://`
+repositories, and requests will attempt a direct connection instead of going through the proxy.
+
+To fix this, add a second `<proxy>` entry with `<protocol>artifactregistry</protocol>` pointing at
+the same proxy:
+
+```xml
+<proxies>
+  <proxy>
+    <id>https_proxy</id>
+    <active>true</active>
+    <protocol>https</protocol>
+    <host>proxy.example.com</host>
+    <port>8080</port>
+    <username>proxy-user</username>
+    <password>proxy-password</password>
+  </proxy>
+  <proxy>
+    <id>artifactregistry_proxy</id>
+    <active>true</active>
+    <protocol>artifactregistry</protocol>
+    <host>proxy.example.com</host>
+    <port>8080</port>
+    <username>proxy-user</username>
+    <password>proxy-password</password>
+  </proxy>
+</proxies>
+```
+
+Both entries can point at the same host/port/credentials; the second one only exists so Maven
+attaches proxy information to the `artifactregistry://` repositories as well.
+
 ## Gradle Setup
 
 To use Artifact Registry repositories with gradle, add the following configuration to the
