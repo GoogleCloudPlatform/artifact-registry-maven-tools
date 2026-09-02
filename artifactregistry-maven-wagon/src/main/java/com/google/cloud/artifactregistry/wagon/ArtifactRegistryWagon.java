@@ -35,6 +35,10 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Authenticator;
+import java.net.InetSocketAddress;
+import java.net.PasswordAuthentication;
+import java.net.Proxy;
 import org.apache.maven.wagon.AbstractWagon;
 import org.apache.maven.wagon.ConnectionException;
 import org.apache.maven.wagon.ResourceDoesNotExistException;
@@ -42,6 +46,7 @@ import org.apache.maven.wagon.TransferFailedException;
 import org.apache.maven.wagon.authentication.AuthenticationException;
 import org.apache.maven.wagon.authorization.AuthorizationException;
 import org.apache.maven.wagon.events.TransferEvent;
+import org.apache.maven.wagon.proxy.ProxyInfo;
 import org.apache.maven.wagon.repository.Repository;
 import org.apache.maven.wagon.resource.Resource;
 
@@ -51,7 +56,7 @@ public final class ArtifactRegistryWagon extends AbstractWagon {
   private GoogleRepository googleRepository;
   private HttpRequestFactory requestFactory;
   private boolean hasCredentials;
-  private HttpTransportFactory httpTransportFactory = NetHttpTransport::new;
+  private HttpTransportFactory httpTransportFactory = this::createDefaultHttpTransport;
   private CredentialProvider credentialProvider = DefaultCredentialProvider.getInstance();
   private Credentials credentials;
 
@@ -75,7 +80,7 @@ public final class ArtifactRegistryWagon extends AbstractWagon {
   protected void openConnectionInternal() throws ConnectionException, AuthenticationException {
     HttpTransport httpTransport = httpTransportFactory.create();
     try {
-      credentials = credentialProvider.getCredential(new ProcessBuilderCommandExecutor());
+      credentials = credentialProvider.getCredential(new ProcessBuilderCommandExecutor(), httpTransportFactory);
       HttpRequestInitializer requestInitializer = new ArtifactRegistryRequestInitializer(credentials, this.getReadTimeout());
       requestFactory = httpTransport.createRequestFactory(requestInitializer);
       hasCredentials = true;
@@ -133,6 +138,63 @@ public final class ArtifactRegistryWagon extends AbstractWagon {
 
   public void setHttpTransportFactory(HttpTransportFactory httpTransportFactory) {
     this.httpTransportFactory = httpTransportFactory;
+  }
+
+  private HttpTransport createDefaultHttpTransport() {
+    NetHttpTransport.Builder builder = new NetHttpTransport.Builder();
+    ProxyInfo proxyInfo = getProxyInfo("https", repository.getHost());
+    Proxy proxy = toJavaProxy(proxyInfo);
+    if (proxy != null) {
+      builder.setProxy(proxy);
+      if (proxyInfo.getUserName() != null) {
+        // The JDK disables Basic auth for HTTPS CONNECT tunneling by default (JDK-8210814),
+        // so the Authenticator below would otherwise never be consulted for our (always https)
+        // requests.
+        System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "");
+        Authenticator.setDefault(new ProxyAuthenticator(proxyInfo));
+      }
+    }
+    return builder.build();
+  }
+
+  /**
+   * Converts a wagon {@link ProxyInfo} into the {@link Proxy} that {@link NetHttpTransport}
+   * expects, or {@code null} if there is no proxy to apply.
+   */
+  static Proxy toJavaProxy(ProxyInfo proxyInfo) {
+    if (proxyInfo == null || proxyInfo.getHost() == null) {
+      return null;
+    }
+    return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(proxyInfo.getHost(), proxyInfo.getPort()));
+  }
+
+  static class ProxyAuthenticator extends Authenticator {
+
+    private final ProxyInfo proxyInfo;
+
+    ProxyAuthenticator(ProxyInfo proxyInfo) {
+      this.proxyInfo = proxyInfo;
+    }
+
+    @Override
+    protected PasswordAuthentication getPasswordAuthentication() {
+      return resolve(getRequestorType(), getRequestingHost(), getRequestingPort());
+    }
+
+    /**
+     * Pure decision logic behind {@link #getPasswordAuthentication()}, pulled out so it can be
+     * unit tested without needing to trigger a real {@link Authenticator} challenge.
+     */
+    PasswordAuthentication resolve(RequestorType requestorType, String host, int port) {
+      if (requestorType != RequestorType.PROXY
+          || !proxyInfo.getHost().equalsIgnoreCase(host)
+          || proxyInfo.getPort() != port) {
+        return null;
+      }
+      String password = proxyInfo.getPassword();
+      return new PasswordAuthentication(
+          proxyInfo.getUserName(), password == null ? new char[0] : password.toCharArray());
+    }
   }
 
   public void setCredentialProvider(CredentialProvider provider) {

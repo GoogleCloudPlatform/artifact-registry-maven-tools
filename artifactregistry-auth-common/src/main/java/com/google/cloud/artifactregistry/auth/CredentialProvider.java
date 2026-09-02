@@ -17,6 +17,7 @@
 package com.google.cloud.artifactregistry.auth;
 
 import com.google.auth.Credentials;
+import com.google.auth.http.HttpTransportFactory;
 
 import java.io.IOException;
 
@@ -24,4 +25,18 @@ import java.io.IOException;
 public interface CredentialProvider {
 
   Credentials getCredential(CommandExecutor commandExecutor) throws IOException;
+
+  /**
+   * Like {@link #getCredential(CommandExecutor)}, but lets the caller supply the
+   * {@link HttpTransportFactory} used for any network calls needed to obtain or refresh the
+   * credential (for example exchanging a service account key for an access token). Callers behind
+   * a proxy should pass a proxy-aware factory so that exchange also goes through the proxy.
+   *
+   * <p>The default implementation ignores {@code httpTransportFactory} and delegates to
+   * {@link #getCredential(CommandExecutor)}, preserving the behavior of existing implementations.
+   */
+  default Credentials getCredential(CommandExecutor commandExecutor,
+      HttpTransportFactory httpTransportFactory) throws IOException {
+    return getCredential(commandExecutor);
+  }
 }

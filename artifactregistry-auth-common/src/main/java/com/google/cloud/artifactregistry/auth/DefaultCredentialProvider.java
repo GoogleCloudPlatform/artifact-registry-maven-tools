@@ -16,7 +16,9 @@
 
 package com.google.cloud.artifactregistry.auth;
 
+import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.auth.Credentials;
+import com.google.auth.http.HttpTransportFactory;
 import com.google.auth.oauth2.GoogleCredentials;
 import java.io.IOException;
 import java.time.Duration;
@@ -47,10 +49,15 @@ public final class DefaultCredentialProvider implements CredentialProvider {
   private DefaultCredentialProvider(){}
 
   public Credentials getCredential(CommandExecutor commandExecutor) throws IOException {
+    return getCredential(commandExecutor, NetHttpTransport::new);
+  }
+
+  public Credentials getCredential(CommandExecutor commandExecutor,
+      HttpTransportFactory httpTransportFactory) throws IOException {
     synchronized (this) {
       if (cachedCredentials == null) {
         LOGGER.info("Initializing Credentials...");
-        cachedCredentials = makeGoogleCredentials(commandExecutor);
+        cachedCredentials = makeGoogleCredentials(commandExecutor, httpTransportFactory);
       }
       refreshIfNeeded();
       return cachedCredentials;
@@ -67,12 +74,17 @@ public final class DefaultCredentialProvider implements CredentialProvider {
   }
 
   public GoogleCredentials makeGoogleCredentials(CommandExecutor commandExecutor) throws IOException {
+    return makeGoogleCredentials(commandExecutor, NetHttpTransport::new);
+  }
+
+  public GoogleCredentials makeGoogleCredentials(CommandExecutor commandExecutor,
+      HttpTransportFactory httpTransportFactory) throws IOException {
     LOGGER.debug("ArtifactRegistry: Retrieving credentials...");
     GoogleCredentials credentials;
 
     LOGGER.debug("Trying Application Default Credentials...");
     try {
-      credentials = GoogleCredentials.getApplicationDefault().createScoped(SCOPES);
+      credentials = GoogleCredentials.getApplicationDefault(httpTransportFactory).createScoped(SCOPES);
       LOGGER.info("Using Application Default Credentials.");
       return credentials;
     } catch (IOException ex) {
