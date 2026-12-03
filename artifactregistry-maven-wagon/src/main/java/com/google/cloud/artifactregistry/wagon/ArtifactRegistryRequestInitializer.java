@@ -16,8 +16,11 @@
 
 package com.google.cloud.artifactregistry.wagon;
 
+import com.google.api.client.http.GenericUrl;
 import com.google.api.client.http.HttpRequest;
 import com.google.api.client.http.HttpRequestInitializer;
+import com.google.api.client.http.HttpResponse;
+import com.google.api.client.http.HttpUnsuccessfulResponseHandler;
 import com.google.auth.Credentials;
 import com.google.auth.http.HttpCredentialsAdapter;
 import java.io.IOException;
@@ -39,5 +42,29 @@ public class ArtifactRegistryRequestInitializer implements HttpRequestInitialize
   public void initialize(HttpRequest request) throws IOException {
     this.credentialsAdapter.initialize(request);
     request.setReadTimeout(readTimeout);
+    final String initialHost = request.getUrl() != null ? request.getUrl().getHost() : null;
+    request.setUnsuccessfulResponseHandler(
+        new HttpUnsuccessfulResponseHandler() {
+          @Override
+          public boolean handleResponse(
+              HttpRequest req, HttpResponse response, boolean supportsRetry) throws IOException {
+            GenericUrl currentUrl = req.getUrl();
+            if (currentUrl == null
+                || !"https".equalsIgnoreCase(currentUrl.getScheme())
+                || initialHost == null
+                || !initialHost.equalsIgnoreCase(currentUrl.getHost())
+                || (currentUrl.getPort() != -1 && currentUrl.getPort() != 443)
+                || currentUrl.getUserInfo() != null) {
+              return false;
+            }
+            try {
+              return credentialsAdapter.handleResponse(req, response, supportsRetry);
+            } finally {
+              // HttpCredentialsAdapter.handleResponse calls its own initialize(),
+              // which resets unsuccessfulResponseHandler to the unwrapped adapter.
+              req.setUnsuccessfulResponseHandler(this);
+            }
+          }
+        });
   }
 }
