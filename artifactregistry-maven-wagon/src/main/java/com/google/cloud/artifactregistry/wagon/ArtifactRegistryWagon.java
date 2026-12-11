@@ -35,6 +35,10 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.Locale;
+import java.util.regex.Pattern;
 import org.apache.maven.wagon.AbstractWagon;
 import org.apache.maven.wagon.ConnectionException;
 import org.apache.maven.wagon.ResourceDoesNotExistException;
@@ -47,6 +51,11 @@ import org.apache.maven.wagon.resource.Resource;
 
 
 public final class ArtifactRegistryWagon extends AbstractWagon {
+
+  private static final String ALLOWED_HOST_SUFFIX = ".pkg.dev";
+  private static final Pattern VALID_DNS_HOST =
+      Pattern.compile(
+          "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$");
 
   private GoogleRepository googleRepository;
   private HttpRequestFactory requestFactory;
@@ -71,8 +80,72 @@ public final class ArtifactRegistryWagon extends AbstractWagon {
     }
   }
 
+  private static GoogleRepository parseAndValidateRepository(Repository repo)
+      throws AuthenticationException {
+    if (repo == null || repo.getUrl() == null) {
+      throw new AuthenticationException(
+          "Refusing to attach Google Cloud credentials: repository URL is missing.");
+    }
+    // Repository.setUrl strips user[:pass]@ into username/password before storing url.
+    if (repo.getUsername() != null || repo.getPassword() != null) {
+      throw new AuthenticationException(
+          "Refusing to attach Google Cloud credentials: user info is not allowed in repository URL.");
+    }
+    String rawUrl = repo.getUrl().trim();
+    URI uri;
+    try {
+      uri = new URI(rawUrl);
+    } catch (URISyntaxException e) {
+      throw new AuthenticationException(
+          "Refusing to attach Google Cloud credentials: invalid repository URL '" + rawUrl + "'.",
+          e);
+    }
+    if (!"artifactregistry".equalsIgnoreCase(uri.getScheme())
+        || uri.isOpaque()
+        || uri.getRawUserInfo() != null
+        || uri.getRawQuery() != null
+        || uri.getRawFragment() != null
+        || (uri.getPort() != -1 && uri.getPort() != 443)) {
+      throw new AuthenticationException(
+          "Refusing to attach Google Cloud credentials: invalid Artifact Registry repository URL '"
+              + rawUrl
+              + "'.");
+    }
+    String rawPath = uri.getRawPath();
+    if (rawPath != null && !rawPath.isEmpty() && !rawPath.startsWith("/")) {
+      throw new AuthenticationException(
+          "Refusing to attach Google Cloud credentials: invalid repository path in URL '"
+              + rawUrl
+              + "'.");
+    }
+    String normalizedHost = normalizeArtifactRegistryHost(uri.getHost());
+    if (normalizedHost == null) {
+      throw new AuthenticationException(
+          "Refusing to attach Google Cloud credentials: host '"
+              + uri.getHost()
+              + "' is not an Artifact Registry endpoint (*.pkg.dev).");
+    }
+    return new GoogleRepository(normalizedHost, rawPath == null ? "" : rawPath);
+  }
+
+  private static String normalizeArtifactRegistryHost(String host) {
+    if (host == null) {
+      return null;
+    }
+    String normalized = host.toLowerCase(Locale.ROOT);
+    if (normalized.endsWith(".")) {
+      normalized = normalized.substring(0, normalized.length() - 1);
+    }
+    if (!normalized.endsWith(ALLOWED_HOST_SUFFIX)
+        || !VALID_DNS_HOST.matcher(normalized).matches()) {
+      return null;
+    }
+    return normalized;
+  }
+
   @Override
   protected void openConnectionInternal() throws ConnectionException, AuthenticationException {
+    GoogleRepository validatedRepository = parseAndValidateRepository(getRepository());
     HttpTransport httpTransport = httpTransportFactory.create();
     try {
       credentials = credentialProvider.getCredential(new ProcessBuilderCommandExecutor());
@@ -82,7 +155,7 @@ public final class ArtifactRegistryWagon extends AbstractWagon {
     } catch (IOException e) {
       requestFactory = httpTransport.createRequestFactory();
     }
-    googleRepository = new GoogleRepository(repository);
+    googleRepository = validatedRepository;
   }
 
   @Override
@@ -233,17 +306,19 @@ public final class ArtifactRegistryWagon extends AbstractWagon {
 
   private static class GoogleRepository {
 
-    private final Repository repository;
+    private final String host;
+    private final String basePath;
 
-    GoogleRepository(Repository repository) {
-      this.repository = repository;
+    GoogleRepository(String host, String basePath) {
+      this.host = host;
+      this.basePath = basePath;
     }
 
     GenericUrl constructURL(String artifactPath) {
       GenericUrl url = new GenericUrl();
       url.setScheme("https");
-      url.setHost(repository.getHost());
-      url.appendRawPath(repository.getBasedir());
+      url.setHost(host);
+      url.appendRawPath(basePath);
       url.appendRawPath("/");
       url.appendRawPath(artifactPath);
       return url;

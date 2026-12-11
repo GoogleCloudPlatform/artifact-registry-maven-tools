@@ -33,9 +33,11 @@ import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.util.Date;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.maven.wagon.FileTestUtils;
 import java.io.File;
 import org.apache.maven.wagon.ResourceDoesNotExistException;
+import org.apache.maven.wagon.authentication.AuthenticationException;
 import org.apache.maven.wagon.authorization.AuthorizationException;
 import org.apache.maven.wagon.repository.Repository;
 import org.hamcrest.CoreMatchers;
@@ -191,6 +193,161 @@ public class ArtifactRegistryWagonTest {
     wagon.setHttpTransportFactory(() -> transport);
     wagon.connect(new Repository("my-repo", REPO_URL));
     Assert.assertFalse(wagon.resourceExists("my/resource"));
+  }
+
+  @Test
+  public void testRejectsNonArtifactRegistryAndBypassUrls() throws Exception {
+    String[] rejectedUrls = {
+      "artifactregistry://evil.test/attacker-repo",
+      "artifactregistry://evilpkg.dev/my-project/my-repo",
+      "artifactregistry://us-maven.pkg.dev.evil.com/my-project/my-repo",
+      "artifactregistry://pkg.dev/my-project/my-repo",
+      "artifactregistry://.pkg.dev/my-project/my-repo",
+      "artifactregistry://a..pkg.dev/my-project/my-repo",
+      "artifactregistry://us-maven.pkg.dev../my-project/my-repo",
+      "artifactregistry://-us-maven.pkg.dev/my-project/my-repo",
+      "artifactregistry://us-maven.pkg.dev:8443/my-project/my-repo",
+      "artifactregistry://evil.com?.pkg.dev/repo",
+      "artifactregistry://evil.com#.pkg.dev/repo",
+      "artifactregistry://[evil.com:8443?.pkg.dev]/repo",
+      "artifactregistry://[evil.com:8443#.pkg.dev]/repo",
+      "artifactregistry://[us-maven.pkg.dev].evil.com/repo",
+      "artifactregistry://x@[us-maven.pkg.dev]@evil.com/repo",
+      "artifactregistry://evil.com@us-maven.pkg.dev/repo",
+      "artifactregistry://us-maven.pkg.dev@evil.com/repo",
+      "artifactregistry://@us-maven.pkg.dev/repo",
+      "artifactregistry://:pass@us-maven.pkg.dev/repo",
+      "artifactregistry:x.evil.io:@pkg.dev/repo",
+      "artifactregistry:aa.e.co:x@a.pkg.dev/repo",
+      "artifactregistry:us-maven.pkg.dev/repo",
+      "artifactregistry:///us-maven.pkg.dev/repo",
+      "artifactregistry://evil.com\\.pkg.dev/repo",
+      "artifactregistry://evil.com%2f.pkg.dev/repo",
+      "artifactregistry://us-maven.pkg.dev/repo?foo=bar",
+      "artifactregistry://us-maven.pkg.dev/repo#frag",
+      "artifactregistry://maven.pkg-tpczero.goog/proj/repo",
+      "https://us-maven.pkg.dev/my-project/my-repo",
+    };
+
+    for (String rejectedUrl : rejectedUrls) {
+      AtomicBoolean credentialRequested = new AtomicBoolean(false);
+      AtomicBoolean transportCreated = new AtomicBoolean(false);
+      ArtifactRegistryWagon wagon = new ArtifactRegistryWagon();
+      wagon.setCredentialProvider(
+          commandExecutor -> {
+            credentialRequested.set(true);
+            return GoogleCredentials.create(
+                new AccessToken("test-access-token", Date.from(Instant.now().plusSeconds(1000))));
+          });
+      wagon.setHttpTransportFactory(
+          () -> {
+            transportCreated.set(true);
+            return transportWithResponse("unexpected");
+          });
+      try {
+        wagon.connect(new Repository("evil-repo", rejectedUrl));
+        Assert.fail("Expected AuthenticationException for URL: " + rejectedUrl);
+      } catch (AuthenticationException expected) {
+        Assert.assertFalse(
+            "Credentials should not be fetched for URL: " + rejectedUrl, credentialRequested.get());
+        Assert.assertFalse(
+            "Transport should not be created for URL: " + rejectedUrl, transportCreated.get());
+      }
+    }
+  }
+
+  @Test
+  public void testAcceptsValidArtifactRegistryUrls() throws Exception {
+    String[][] validCases = {
+      {
+        "artifactregistry://us-central1-maven.pkg.dev/my-project/my-repo",
+        "https://us-central1-maven.pkg.dev/my-project/my-repo/my/resource"
+      },
+      {
+        "artifactregistry://US-MAVEN.PKG.DEV/my-project/my-repo",
+        "https://us-maven.pkg.dev/my-project/my-repo/my/resource"
+      },
+      {
+        "ARTIFACTREGISTRY://Us-West1-Maven.Pkg.Dev/my-project/my-repo",
+        "https://us-west1-maven.pkg.dev/my-project/my-repo/my/resource"
+      },
+      {
+        "artifactregistry://us-maven.pkg.dev./my-project/my-repo",
+        "https://us-maven.pkg.dev/my-project/my-repo/my/resource"
+      },
+      {
+        "artifactregistry://us-maven.pkg.dev:443/my-project/my-repo",
+        "https://us-maven.pkg.dev/my-project/my-repo/my/resource"
+      },
+      {
+        "artifactregistry://us-maven.pkg.dev:0443/my-project/my-repo",
+        "https://us-maven.pkg.dev/my-project/my-repo/my/resource"
+      },
+      {
+        "artifactregistry://maven.us-central1.rep.pkg.dev/my-project/my-repo",
+        "https://maven.us-central1.rep.pkg.dev/my-project/my-repo/my/resource"
+      },
+      {
+        "artifactregistry://maven.us-central1.p.rep.pkg.dev/my-project/my-repo",
+        "https://maven.us-central1.p.rep.pkg.dev/my-project/my-repo/my/resource"
+      },
+      {
+        "artifactregistry://staging-qual-us-west1-maven.pkg.dev/my-project/my-repo",
+        "https://staging-qual-us-west1-maven.pkg.dev/my-project/my-repo/my/resource"
+      },
+      {
+        "artifactregistry://us-maven.pkg.dev/google.com:my-project/my-repo",
+        "https://us-maven.pkg.dev/google.com:my-project/my-repo/my/resource"
+      },
+      {
+        "artifactregistry://us-maven.pkg.dev",
+        "https://us-maven.pkg.dev/my/resource"
+      },
+    };
+
+    for (String[] validCase : validCases) {
+      String repoUrl = validCase[0];
+      String expectedRequestUrl = validCase[1];
+      MockHttpTransport transport =
+          new MockHttpTransport.Builder()
+              .setLowLevelHttpResponse(new MockLowLevelHttpResponse().setContent("test content"))
+              .build();
+      ArtifactRegistryWagon wagon = new ArtifactRegistryWagon();
+      wagon.setCredentialProvider(
+          commandExecutor ->
+              GoogleCredentials.create(
+                  new AccessToken("test-access-token", Date.from(Instant.now().plusSeconds(1000)))));
+      wagon.setHttpTransportFactory(() -> transport);
+      wagon.connect(new Repository("my-repo", repoUrl));
+      File f = FileTestUtils.createUniqueFile("my/artifact/dir", "test");
+      wagon.get("my/resource", f);
+      Assert.assertEquals(
+          "Bearer test-access-token",
+          transport.getLowLevelHttpRequest().getFirstHeaderValue("Authorization"));
+      Assert.assertEquals(expectedRequestUrl, transport.getLowLevelHttpRequest().getUrl());
+    }
+  }
+
+  @Test
+  public void testRepositoryMutationAfterConnectDoesNotChangeTargetHost() throws Exception {
+    MockHttpTransport transport =
+        new MockHttpTransport.Builder()
+            .setLowLevelHttpResponse(new MockLowLevelHttpResponse().setContent("test content"))
+            .build();
+    ArtifactRegistryWagon wagon = new ArtifactRegistryWagon();
+    wagon.setCredentialProvider(
+        commandExecutor ->
+            GoogleCredentials.create(
+                new AccessToken("test-access-token", Date.from(Instant.now().plusSeconds(1000)))));
+    wagon.setHttpTransportFactory(() -> transport);
+    Repository repo = new Repository("my-repo", REPO_URL);
+    wagon.connect(repo);
+    repo.setUrl("artifactregistry://evil.test/attacker-repo");
+    File f = FileTestUtils.createUniqueFile("my/artifact/dir", "test");
+    wagon.get("my/resource", f);
+    Assert.assertEquals(
+        "https://maven.pkg.dev/my-project/my-repo/my/resource",
+        transport.getLowLevelHttpRequest().getUrl());
   }
 
   private void assertFileContains(File f, String wantContent) throws IOException {
